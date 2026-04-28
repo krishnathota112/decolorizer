@@ -1,0 +1,13 @@
+# DeOldify Video Colorizer — Streamlit App requirements
+# Install these AFTER setting up DeOldify itself
+
+streamlit>=1.32.0
+opencv-python>=4.9.0
+numpy>=1.24.0
+torch>=2.0.0          # already required by DeOldify
+Pillow>=10.0.0
+
+# DeOldify core (install separately from the repo):
+# git clone https://github.com/jantic/DeOldify.git DeOldify
+# cd DeOldify && pip install fastai==1.0.60 -r requirements.txt
+# wget https://data.deepai.org/deoldify/ColorizeVideo_gen.pth -P models/

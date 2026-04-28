@@ -1,0 +1,38 @@
+# Model weights (too large for git)
+models/
+*.pth
+
+# DeOldify dependency (cloned repo, not our code)
+DeOldify/
+
+# Temporary / generated files
+video/bwframes/
+video/colorframes/
+video/result/
+result_images/
+*.mp4
+tmp*
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+dist/
+build/
+*.egg
+
+# Virtual environments
+venv/
+env/
+.env/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+Thumbs.db
+.DS_Store
