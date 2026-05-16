@@ -183,61 +183,63 @@ def check_deoldify():
 
 
 # ─── Utility: post-process frame colors ──────────────────────────────────────
-def enhance_frame(frame_bgr, saturation: float, warmth: float, brightness: float, contrast: float):
-    """Apply color enhancements to a single BGR frame (numpy array)."""
-    import cv2
 
-    # Brightness / Contrast  (alpha=contrast, beta=brightness offset)
-    frame = cv2.convertScaleAbs(frame_bgr, alpha=contrast, beta=(brightness - 1.0) * 128)
-
-    # Warmth — shift blue channel down, red channel up
-    b, g, r = cv2.split(frame.astype(np.float32))
-    warm_shift = (warmth - 1.0) * 40
-    r = np.clip(r + warm_shift, 0, 255)
-    b = np.clip(b - warm_shift * 0.5, 0, 255)
-    frame = cv2.merge([b, g, r]).astype(np.uint8)
-
-    # Saturation via HSV
-    if abs(saturation - 1.0) > 0.01:
-        hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV).astype(np.float32)
-        hsv[..., 1] = np.clip(hsv[..., 1] * saturation, 0, 255)
-        frame = cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2BGR)
-
-    return frame
 
 
 def enhance_video(input_path: str, output_path: str,
                   saturation: float, warmth: float,
                   brightness: float, contrast: float,
                   progress_cb=None) -> bool:
-    """Re-encode video with frame-level color enhancements via OpenCV."""
+    """Re-encode video with frame-level color enhancements via FFmpeg to keep audio and improve speed."""
+    import subprocess
     try:
-        import cv2
-        cap = cv2.VideoCapture(input_path)
-        if not cap.isOpened():
+        # ffmpeg eq filter: brightness is offset (-1.0 to 1.0), contrast (0 to 1000)
+        # UI brightness 1.0 is neutral. So offset = brightness - 1.0
+        ffmpeg_brightness = brightness - 1.0
+        
+        # eq filter
+        eq_filter = f"eq=contrast={contrast}:brightness={ffmpeg_brightness}:saturation={saturation}"
+        
+        # Warmth using colorbalance
+        # shift red up, blue down based on warmth (>1 warm, <1 cool)
+        red_shift = (warmth - 1.0) * 1.5
+        blue_shift = (warmth - 1.0) * -0.75
+        
+        # clamp between -1.0 and 1.0
+        red_shift = max(min(red_shift, 1.0), -1.0)
+        blue_shift = max(min(blue_shift, 1.0), -1.0)
+        
+        cb_filter = f"colorbalance=rs={red_shift}:rm={red_shift}:rh={red_shift}:bs={blue_shift}:bm={blue_shift}:bh={blue_shift}"
+        
+        vf_string = f"{eq_filter},{cb_filter}"
+        
+        # Run FFmpeg - ultrafast preset, map audio if needed, multithreading
+        cmd = [
+            "ffmpeg", "-y", "-i", input_path,
+            "-vf", vf_string,
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "26", "-threads", "0",
+            "-c:a", "copy",
+            output_path
+        ]
+        
+        process = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        _, stderr = process.communicate()
+        
+        if process.returncode != 0:
+            st.error(f"FFmpeg failed:\\n{stderr}")
             return False
-
-        fps    = cap.get(cv2.CAP_PROP_FPS) or 24
-        width  = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        total  = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 1
-
-        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-        out = cv2.VideoWriter(output_path, fourcc, fps, (width, height))
-
-        idx = 0
-        while True:
-            ret, frame = cap.read()
-            if not ret:
-                break
-            enhanced = enhance_frame(frame, saturation, warmth, brightness, contrast)
-            out.write(enhanced)
-            idx += 1
-            if progress_cb and idx % max(1, total // 50) == 0:
-                progress_cb(min(idx / total, 1.0))
-
-        cap.release()
-        out.release()
+            
+        if progress_cb:
+            progress_cb(1.0)
+            
+        return True
+    except Exception as e:
+        st.error(f"Enhancement failed: {e}")
+        return False
+            
+        if progress_cb:
+            progress_cb(1.0)
+            
         return True
     except Exception as e:
         st.error(f"Enhancement failed: {e}")
@@ -252,7 +254,7 @@ with st.sidebar:
     # Auto-detect GPU
     import torch as _t
     _has_gpu = _t.cuda.is_available()
-    _default_rf = 21 if _has_gpu else 10
+    _default_rf = 15 if _has_gpu else 8
 
     if not _has_gpu:
         st.markdown('<div class="status-error">⚡ CPU Mode — lower render factor for speed</div>', unsafe_allow_html=True)
@@ -260,9 +262,9 @@ with st.sidebar:
     render_factor = st.slider(
         "Render Factor",
         min_value=5, max_value=40, value=_default_rf, step=1,
-        help="Higher = richer detail but slower. CPU: use 7–12. GPU: use 18–24."
+        help="Higher = richer detail but much slower. CPU: use 7–12. GPU: use 12–18."
     )
-    st.markdown('<div class="status-warn">↑ Higher render factor gives more vibrant color at cost of speed.</div>', unsafe_allow_html=True)
+    st.markdown('<div class="status-warn">↑ Higher render factor drastically increases processing time. Keep it around 12-18 for a balance of speed and quality.</div>', unsafe_allow_html=True)
 
     st.markdown("<hr class='section-rule'>", unsafe_allow_html=True)
     st.markdown("**Post-Processing Enhancements**")
@@ -280,8 +282,8 @@ with st.sidebar:
     watermarked = st.checkbox("Add AI Watermark", value=False,
         help="Adds a small palette icon watermark indicating AI colorization.")
 
-    apply_enhancement = st.checkbox("Apply Color Enhancements", value=True,
-        help="Run the saturation/warmth/brightness/contrast pass after DeOldify colorization.")
+    apply_enhancement = st.checkbox("Apply Color Enhancements", value=False,
+        help="Run the saturation/warmth/brightness/contrast pass after DeOldify colorization. Note: this adds a second video processing step.")
 
     st.markdown("---")
     st.markdown("""
@@ -431,6 +433,7 @@ if run_btn:
             tmp_input = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
             tmp_input.write(video_file.getbuffer())
             tmp_input.flush()
+            tmp_input.close() # Close it so other processes can read it on Windows
             input_source = tmp_input.name
             use_url = False
         else:
@@ -447,13 +450,50 @@ if run_btn:
             video_path = colorizer.colorize_from_url(
                 input_source, "video.mp4", render_factor, watermarked=watermarked
             )
+            original_input_path = "video/source/video.mp4" # DeOldify usually saves downloaded video here
         else:
             video_path = colorizer._colorize_from_path(
                 Path(input_source), render_factor=render_factor, watermarked=watermarked
             )
+            original_input_path = input_source
 
         progress_bar.progress(70)
-        log_area.info("DeOldify colorization complete.")
+        log_area.info("DeOldify colorization complete. Processing audio...")
+
+        # --- Audio Merge Step (Crucial because DeOldify drops audio) ---
+        audio_merged_path = str(video_path).replace(".mp4", "_with_audio.mp4")
+        
+        # Check if original video has audio and merge it
+        try:
+            cmd_check = ["ffmpeg", "-i", str(original_input_path)]
+            process = subprocess.Popen(cmd_check, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            _, stderr = process.communicate()
+            
+            if "Audio:" in stderr:
+                log_area.info("Merging original audio back into colorized video...")
+                merge_cmd = [
+                    "ffmpeg", "-y",
+                    "-i", str(video_path),
+                    "-i", str(original_input_path),
+                    "-c:v", "copy",
+                    "-c:a", "aac",
+                    "-map", "0:v:0",
+                    "-map", "1:a:0",
+                    "-shortest", # End when the shortest stream ends
+                    audio_merged_path
+                ]
+                process = subprocess.Popen(merge_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                _, stderr_merge = process.communicate()
+                
+                if process.returncode == 0:
+                    video_path = Path(audio_merged_path)
+                    log_area.info("Audio merge complete ✓")
+                else:
+                    log_area.warning(f"Audio merge failed, proceeding with silent video: {stderr_merge}")
+            else:
+                log_area.info("No audio found in original video, skipping audio merge.")
+        except Exception as e:
+            log_area.warning(f"Audio merge failed, proceeding with silent video: {e}")
 
         # ── Post-processing enhancement ──
         final_path = str(video_path)
@@ -485,19 +525,16 @@ if run_btn:
         progress_bar.progress(100)
 
         # Show in app
-        with open(final_path, "rb") as vf:
-            video_bytes = vf.read()
-
-        output_placeholder.video(video_bytes)
+        output_placeholder.video(final_path)
         log_area.success("Done! Right-click the video above to save it.")
 
-        # Download button
-        st.download_button(
-            label="⬇  Download Colorized Video",
-            data=video_bytes,
-            file_name=Path(final_path).name,
-            mime="video/mp4",
-        )
+        with open(final_path, "rb") as vf:
+            st.download_button(
+                label="⬇  Download Colorized Video",
+                data=vf,
+                file_name=Path(final_path).name,
+                mime="video/mp4",
+            )
 
     except Exception as e:
         progress_bar.empty()
